@@ -1,0 +1,65 @@
+name: p2mr-2of3-pq
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BIPS: 59520473c15be207f36155a0c83f0351de260436      # bitcoin/bips master 2026-12-05 (BIP-360 v0.13.0)
+      SHRINCS: aba7b302fbd97059a52f06c3feb2acde9d3f56e0   # SHRINCS/shrincs-bip 2026-12-13
+      FAEST: 67fd7dd20def2fdf96a0966868f7485454e7ad88     # faest-sign/faest-ref v3.0.4
+      LIBOQS: 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83    # open-quantum-safe/liboqs 0.17.0
+      SECP: 1a53f4961f337b4d166c25fce72ef0dc88806618      # bitcoin-core/secp256k1 v0.7.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner environment
+        run: |
+          mkdir -p out
+          { echo "date: $(date -u +%FT%TZ)"; lscpu; echo "flags of interest:"; grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sha_ni|avx2|aes|avx512f|vaes|bmi2)$' | sort -u | tr '\n' ' '; echo;
+            gcc --version | head -1; python3 --version; openssl version; uname -a; } | tee out/env.txt
+      - name: Install build deps
+        run: sudo apt-get update -q && sudo apt-get install -y -q meson ninja-build cmake libssl-dev && pip install dilithium-py==1.5.1
+      - name: Fetch pinned sources
+        run: |
+          mkdir -p ext/bip360/python ext/bip360/common/tests/data
+          R=https://raw.githubusercontent.com/bitcoin/bips/$BIPS/bip-0360/ref-impl
+          curl -fsSL $R/python/p2mr.py -o ext/bip360/python/p2mr.py
+          for f in p2mr_construction.json p2mr_pqc_construction.json p2mr_spending.json; do curl -fsSL $R/common/tests/data/$f -o ext/bip360/common/tests/data/$f; done
+          curl -fsSL https://raw.githubusercontent.com/SHRINCS/shrincs-bip/$SHRINCS/impl/shrincs.py -o ext/shrincs.py
+          git clone -q https://github.com/faest-sign/faest-ref ext/faest-ref && git -C ext/faest-ref checkout -q $FAEST
+          git clone -q https://github.com/open-quantum-safe/liboqs ext/liboqs && git -C ext/liboqs checkout -q $LIBOQS
+          git clone -q https://github.com/bitcoin-core/secp256k1 ext/secp256k1 && git -C ext/secp256k1 checkout -q $SECP
+          sha256sum ext/shrincs.py ext/bip360/python/p2mr.py ext/bip360/common/tests/data/* | tee out/sources.sha256
+          for d in faest-ref liboqs secp256k1; do echo "$d $(git -C ext/$d rev-parse HEAD)"; done | tee -a out/sources.sha256
+      - name: Build faest-ref (release)
+        run: |
+          cd ext/faest-ref
+          meson setup build --buildtype=release -Dbenchmarks=disabled -Dcatch2=disabled -Ddocs=disabled
+          ninja -C build
+          ls build | head -50
+      - name: Build liboqs (ML-DSA-44 only)
+        run: |
+          cmake -S ext/liboqs -B ext/liboqs/build -GNinja -DCMAKE_BUILD_TYPE=Release -DOQS_MINIMAL_BUILD="SIG_ml_dsa_44" -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=OFF
+          ninja -C ext/liboqs/build
+      - name: Build libsecp256k1 bench
+        run: |
+          cmake -S ext/secp256k1 -B ext/secp256k1/build -DCMAKE_BUILD_TYPE=Release -DSECP256K1_BUILD_BENCHMARK=ON
+          cmake --build ext/secp256k1/build -j4
+      - name: Build pqtool
+        run: |
+          gcc -O2 -o pqtool pqtool.c -Iext/liboqs/build/include -Iext/faest-ref -Iext/faest-ref/build \
+            -Lext/faest-ref/build -lfaest ext/liboqs/build/lib/liboqs.a -lcrypto -Wl,-rpath,$PWD/ext/faest-ref/build
+          ./pqtool ml_dsa_44 bench 3 && ./pqtool faest_128f bench 3
+      - name: End-to-end P2MR 2-of-3 spends with real signatures
+        run: python3 p2mr23.py --shrincs ext/shrincs.py --bip360 ext/bip360 --pqtool ./pqtool --aes faest_128f,faest_em_128s,faest_128s,faest_em_128f --out out 2>&1 | tee out/run.log
+      - name: Same-core verify benchmarks
+        run: python3 bench.py ./pqtool ext/secp256k1/build/bin/bench out 3 2>&1 | tee out/bench.log
+      - name: Analysis
+        run: |
+          if [ -f analyze.py ]; then python3 analyze.py out 2>&1 | tee out/analysis.log; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2mr-2of3-results
+          path: out/

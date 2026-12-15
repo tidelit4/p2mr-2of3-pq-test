@@ -3,7 +3,8 @@
  *   pqtool <alg> sign <sk_hex> <msg_hex>   -> "<sig_hex>"
  *   pqtool <alg> verify <pk_hex> <msg_hex> <sig_hex> -> "OK" (exit 0) | "FAIL" (exit 1)
  *   pqtool <alg> bench <n>                 -> median keygen/sign/verify microseconds, one thread
- *   pqtool sha256 bench <n>                -> ns per single-block SHA-256 (55-byte input, OpenSSL)
+ *   pqtool sha256 bench <n>                -> ns per single-block SHA-256 (55-byte input, OpenSSL one-shot call)
+ *   pqtool sha256 bulk <MiB>               -> ns per 64-byte compression, streaming (no per-call overhead)
  * alg: ml_dsa_44 | faest_128f | faest_128s | faest_em_128f | faest_em_128s
  * ML-DSA-44 is FIPS 204 pure ML-DSA with empty context (liboqs OQS_SIG_sign). Messages are the 32-byte sighash.
  */
@@ -62,6 +63,15 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n; i++) { m[0] = (uint8_t)i; SHA256(m, 55, d); m[1] ^= d[0]; }
     double t1 = now_us();
     printf("sha256_one_block_ns %.2f (n=%d, OpenSSL %s)\n", (t1 - t0) * 1000.0 / n, n, OPENSSL_VERSION_TEXT);
+    return 0;
+  }
+  if (!strcmp(argv[1], "sha256") && !strcmp(argv[2], "bulk")) {
+    /* streaming throughput: ns per 64-byte compression with no per-call overhead (lower bound for SHRINCS) */
+    size_t mb = argc > 3 ? (size_t)atoi(argv[3]) : 64, len = mb << 20; uint8_t *buf = malloc(len), d[32];
+    memset(buf, 0xa5, len);
+    double best = 1e30;
+    for (int r = 0; r < 5; r++) { double t0 = now_us(); SHA256(buf, len, d); double t1 = now_us(); if (t1 - t0 < best) best = t1 - t0; buf[r] ^= d[0]; }
+    printf("sha256_bulk_block_ns %.2f (%zu MiB, best of 5, OpenSSL %s)\n", best * 1000.0 / (len / 64), mb, OPENSSL_VERSION_TEXT);
     return 0;
   }
   init_algs();

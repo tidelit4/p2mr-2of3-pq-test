@@ -18,14 +18,15 @@ for rnd in range(ROUNDS):
     row["schnorr_verify_us"] = float(m.group(2)) if m else None
     out = run([PQ, "sha256", "bench", "3000000"])
     row["sha256_block_ns"] = float(re.search(r"sha256_one_block_ns ([\d.]+)", out).group(1))
+    out = run([PQ, "sha256", "bulk", "64"])
+    row["sha256_bulk_block_ns"] = float(re.search(r"sha256_bulk_block_ns ([\d.]+)", out).group(1))
     for a in ALGS:
         out = run([PQ, a, "bench", "31" if "128s" in a else "101"])
         m = re.search(r"pk (\d+) sig (\d+) keygen_us ([\d.]+) sign_us ([\d.]+) verify_us ([\d.]+)", out)
         row[a] = {"pk": int(m.group(1)), "sig": int(m.group(2)), "keygen_us": float(m.group(3)),
                   "sign_us": float(m.group(4)), "verify_us": float(m.group(5))}
     res["rounds"].append(row)
-med = {"schnorr_verify_us": statistics.median(r["schnorr_verify_us"] for r in res["rounds"]),
-       "sha256_block_ns": statistics.median(r["sha256_block_ns"] for r in res["rounds"])}
+med = {k: statistics.median(r[k] for r in res["rounds"]) for k in ("schnorr_verify_us", "sha256_block_ns", "sha256_bulk_block_ns")}
 for a in ALGS:
     med[a] = {k: statistics.median(r[a][k] for r in res["rounds"]) for k in ("keygen_us", "sign_us", "verify_us")}
     med[a].update(pk=res["rounds"][0][a]["pk"], sig=res["rounds"][0][a]["sig"])

@@ -56,9 +56,17 @@ jobs:
         run: python3 p2mr23.py --shrincs ext/shrincs.py --bip360 ext/bip360 --pqtool ./pqtool --aes faest_128f,faest_em_128s,faest_128s,faest_em_128f --out out 2>&1 | tee out/run.log
       - name: Same-core verify benchmarks
         run: python3 bench.py ./pqtool ext/secp256k1/build/bin/bench out 3 2>&1 | tee out/bench.log
-      - name: Analysis
+      - name: Optimised FAEST build (-march=native, AVX2 fields, AVX2 SHA3) for a second timing set
+        continue-on-error: true
         run: |
-          if [ -f analyze.py ]; then python3 analyze.py out 2>&1 | tee out/analysis.log; fi
+          (cd ext/faest-ref && meson setup build-native --buildtype=release -Dbenchmarks=disabled -Dcatch2=disabled -Ddocs=disabled \
+             -Dmarch-native=enabled -Dfields=avx2 -DSHA3=avx2 && ninja -C build-native)
+          gcc -O2 -o pqtool_native pqtool.c -Iext/liboqs/build/include -Iext/faest-ref -Iext/faest-ref/build-native \
+            -Lext/faest-ref/build-native -lfaest ext/liboqs/build/lib/liboqs.a -lcrypto -Wl,-rpath,$PWD/ext/faest-ref/build-native
+          mkdir -p out/native
+          python3 bench.py ./pqtool_native ext/secp256k1/build/bin/bench out/native 3 2>&1 | tee out/native/bench.log
+      - name: Analysis
+        run: python3 analyze.py out 2>&1 | tee out/analysis.log
       - uses: actions/upload-artifact@v4
         with:
           name: p2mr-2of3-results
